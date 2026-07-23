@@ -1,0 +1,265 @@
+# Allow Python to Access Drive
+from google.colab import drive
+drive.mount('/content/drive')
+path = "/content/drive/MyDrive/Colab Notebooks/bet365 Interview/nba-win-probability-data.csv"
+
+# Import Relevant Libraries
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+import scipy.stats
+import sklearn
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import log_loss, roc_auc_score
+
+def manipulateData(rawNbaData):
+  # Manipulate Raw Data
+    # Resahpe Into 1 Team Per Game Per Row To Allow Easy Group By Team Later
+  homeTeams = rawNbaData[["game_id", "game_date", "home", "home_wins", "home_losses",
+                "home_points", "home_turnovers", "home_fouls",
+                "home_rebounds", "away_points","away_turnovers","away_fouls","away_rebounds"]].copy()
+  homeTeams.columns = ["game_id", "game_date", "team", "wins", "losses",
+                      "points_for", "turnovers", "fouls", "rebounds",
+                      "points_against","turnovers_forced","fouls_drawn","rebounds_given_up"]
+  homeTeams["home_bool"] = 1
+
+  awayTeams = rawNbaData[["game_id", "game_date", "away", "away_wins", "away_losses",
+                "away_points", "away_turnovers", "away_fouls",
+                "away_rebounds", "home_points","home_turnovers","home_fouls","home_rebounds"]].copy()
+  awayTeams.columns = ["game_id", "game_date", "team", "wins", "losses",
+                      "points_for", "turnovers", "fouls", "rebounds",
+                      "points_against","turnovers_forced","fouls_drawn","rebounds_given_up"]
+  awayTeams["home_bool"] = 0
+
+  nbaData = pd.concat([homeTeams,awayTeams],ignore_index=True)
+  nbaData["win_game"] = (nbaData["points_for"] > nbaData["points_against"]).astype(int) #Determine if the game was won
+  nbaData = nbaData.sort_values("game_date",ascending=True).reset_index(drop=True) #Sort data by game date
+
+    # Feature 1: Season Long Win Pct Before Current Game
+  nbaData["win_pct_szn"] = nbaData["wins"]/(nbaData["wins"]+nbaData["losses"])
+
+    # Feature 2: Home/Away Season Long Win Pct Before Current Game
+  nbaData["home_win_pct_szn"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["win_game"].where(x["home_bool"] == 1).shift(1).expanding().mean(),include_groups=False)
+  nbaData["away_win_pct_szn"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["win_game"].where(x["home_bool"] == 0).shift(1).expanding().mean(),include_groups=False)
+
+    # Feature 3: Find Season Long Averages of Stats
+  nbaData["points_for_avg_szn"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["points_for"].shift(1).expanding().mean(),include_groups=False)
+  nbaData["points_against_avg_szn"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["points_against"].shift(1).expanding().mean(),include_groups=False)
+  nbaData["rebounds_avg_szn"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["rebounds"].shift(1).expanding().mean(),include_groups=False)
+  nbaData["rebounds_given_up_avg_szn"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["rebounds_given_up"].shift(1).expanding().mean(),include_groups=False)
+  nbaData["turnovers_avg_szn"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["turnovers"].shift(1).expanding().mean(),include_groups=False)
+  nbaData["turnovers_forced_avg_szn"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["turnovers_forced"].shift(1).expanding().mean(),include_groups=False)
+  nbaData["fouls_avg_szn"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["fouls"].shift(1).expanding().mean(),include_groups=False)
+  nbaData["fouls_drawn_avg_szn"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["fouls_drawn"].shift(1).expanding().mean(),include_groups=False)
+
+    # Feature 4: Find 5 Game Rolling Averages of Stats
+  nbaData["points_for_avg_5g"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["points_for"].shift(1).rolling(window=5,min_periods=1).mean(),include_groups=False)
+  nbaData["points_against_avg_5g"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["points_against"].shift(1).rolling(window=5,min_periods=1).mean(),include_groups=False)
+  nbaData["rebounds_avg_5g"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["rebounds"].shift(1).rolling(window=5,min_periods=1).mean(),include_groups=False)
+  nbaData["rebounds_given_up_avg_5g"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["rebounds_given_up"].shift(1).rolling(window=5,min_periods=1).mean(),include_groups=False)
+  nbaData["turnovers_avg_5g"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["turnovers"].shift(1).rolling(window=5,min_periods=1).mean(),include_groups=False)
+  nbaData["turnovers_forced_avg_5g"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["turnovers_forced"].shift(1).rolling(window=5,min_periods=1).mean(),include_groups=False)
+  nbaData["fouls_avg_5g"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["fouls"].shift(1).rolling(window=5,min_periods=1).mean(),include_groups=False)
+  nbaData["fouls_drawn_avg_5g"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["fouls_drawn"].shift(1).rolling(window=5,min_periods=1).mean(),include_groups=False)
+
+    # Feature 5: B2B Indicator
+  nbaData["day_since_last_game"] = nbaData.groupby("team",group_keys=False).apply(lambda x: x["game_date"].diff().dt.days,include_groups=False)
+  nbaData.loc[nbaData["day_since_last_game"]==1,"b2b"] = 1
+  nbaData.loc[nbaData["day_since_last_game"]!=1,"b2b"] = 0
+
+    # Feature 6: Total Games Played Prior To Current Game
+  nbaData["total_games_szn"] = nbaData["wins"]+nbaData["losses"]
+
+  # Re-Combine/Merge Data From Same Games w/ Home/Away Re-Implemented
+  homeNbaData = nbaData[nbaData["home_bool"] == 1].add_prefix("home_")
+  homeNbaData = homeNbaData.rename(columns={"home_game_id": "game_id"})
+
+  awayNbaData = nbaData[nbaData["home_bool"] == 0].add_prefix("away_")
+  awayNbaData = awayNbaData.rename(columns={"away_game_id": "game_id"})
+
+  mergedNbaData = homeNbaData.merge(awayNbaData,on="game_id",how="inner")
+  finalNbaData = mergedNbaData[["game_id","home_game_date","home_team","away_team","home_win_game","home_b2b","away_b2b"]].copy()
+  finalNbaData.columns = ["game_id","game_date","home_team","away_team","home_win_game","home_b2b","away_b2b"]
+  #Note: Target Feature = home_win_game
+
+  # Take Differentials of Home vs Away Features To Minimize Features In ML Model
+  finalNbaData["total_games_dif"] = mergedNbaData["home_total_games_szn"] - mergedNbaData["away_total_games_szn"] #what is the dif in amt of games played by either team
+  finalNbaData["total_games_min"] = mergedNbaData[["home_total_games_szn","away_total_games_szn"]].min(axis=1) #what is the min amt of games played by either team
+
+  finalNbaData["win_pct_szn_dif"] = mergedNbaData["home_win_pct_szn"] - mergedNbaData["away_win_pct_szn"] #does the home team win more
+  finalNbaData["home_court_adv_win_pct_szn_dif"] = mergedNbaData["home_home_win_pct_szn"] - mergedNbaData["away_away_win_pct_szn"] #does the home team wim more than the away team
+
+  finalNbaData["points_for_avg_szn_dif"] = mergedNbaData["home_points_for_avg_szn"] - mergedNbaData["away_points_for_avg_szn"] #does the home team score more
+  finalNbaData["points_against_avg_szn_dif"] = mergedNbaData["home_points_against_avg_szn"] - mergedNbaData["away_points_against_avg_szn"] #does the home team give up more pts
+  finalNbaData["rebounds_avg_szn_dif"] = mergedNbaData["home_rebounds_avg_szn"] - mergedNbaData["away_rebounds_avg_szn"] #does the home team rebound more
+  finalNbaData["rebounds_given_up_avg_szn_dif"] = mergedNbaData["home_rebounds_given_up_avg_szn"] - mergedNbaData["away_rebounds_given_up_avg_szn"] #does the home team give up more rebounds
+  finalNbaData["turnovers_avg_szn_dif"] = mergedNbaData["home_turnovers_avg_szn"] - mergedNbaData["away_turnovers_avg_szn"] #does the home team turn the ball over more
+  finalNbaData["turnovers_forced_avg_szn_dif"] = mergedNbaData["home_turnovers_forced_avg_szn"] - mergedNbaData["away_turnovers_forced_avg_szn"] #does the home team force more turnovers
+  finalNbaData["fouls_avg_szn_dif"] = mergedNbaData["home_fouls_avg_szn"] - mergedNbaData["away_fouls_avg_szn"] #does the home team foul more
+  finalNbaData["fouls_drawn_avg_szn_dif"] = mergedNbaData["home_fouls_drawn_avg_szn"] - mergedNbaData["away_fouls_drawn_avg_szn"] #does the home team draw more fouls
+
+  finalNbaData["points_for_avg_5g_dif"] = mergedNbaData["home_points_for_avg_5g"] - mergedNbaData["away_points_for_avg_5g"] #does the home team score more
+  finalNbaData["points_against_avg_5g_dif"] = mergedNbaData["home_points_against_avg_5g"] - mergedNbaData["away_points_against_avg_5g"] #does the home team give up more pts
+  finalNbaData["rebounds_avg_5g_dif"] = mergedNbaData["home_rebounds_avg_5g"] - mergedNbaData["away_rebounds_avg_5g"] #does the home team rebound more
+  finalNbaData["rebounds_given_up_avg_5g_dif"] = mergedNbaData["home_rebounds_given_up_avg_5g"] - mergedNbaData["away_rebounds_given_up_avg_5g"] #does the home team give up more rebounds
+  finalNbaData["turnovers_avg_5g_dif"] = mergedNbaData["home_turnovers_avg_5g"] - mergedNbaData["away_turnovers_avg_5g"] #does the home team turn the ball over more
+  finalNbaData["turnovers_forced_avg_5g_dif"] = mergedNbaData["home_turnovers_forced_avg_5g"] - mergedNbaData["away_turnovers_forced_avg_5g"] #does the home team force more turnovers
+  finalNbaData["fouls_avg_5g_dif"] = mergedNbaData["home_fouls_avg_5g"] - mergedNbaData["away_fouls_avg_5g"] #does the home team foul more
+  finalNbaData["fouls_drawn_avg_5g_dif"] = mergedNbaData["home_fouls_drawn_avg_5g"] - mergedNbaData["away_fouls_drawn_avg_5g"] #does the home team draw more fouls
+
+  return finalNbaData
+
+def timeSplitting(sampleData):
+  # Split Sample Data Into Train/Validate/Test Splits
+  # Train/Validate is Oct-Mar, Test is April
+  sampleData = sampleData.sort_values("game_date",ascending=True).reset_index(drop=True)
+  testData = sampleData[sampleData["game_date"].dt.month == 4].copy()
+  trainValData = sampleData[sampleData["game_date"].dt.month.isin([10,11,12,1,2,3])].copy()
+  return testData, trainValData
+
+def forwardFolds(sampleData):
+  # Create folds of data to run cross validation on
+  # Instead of running kFolds, define forwardFolds
+  # kFolds would cause leakage --> could have a fold with all future (March) data and be validating on past (Oct) data
+  # forwardFolds function ensures all testing folds are before the validation folds, similar to how deployment would actually be
+  # Fold 1: Train Oct, Val Nov
+  # Fold 2: Train Oct-Nov, Val Dec
+  # Fold 3: Train Oct-Dec, Val Jan
+  # Fold 4: Train Oct-Jan, Val Feb
+  # Fold 5: Train Oct-Feb, Val Mar
+  months = [10,11,12,1,2,3]
+  trainIdx = list(range(5))
+  valIdx = list(range(5))
+  for i in range(len(months)-1):
+    trainMonths = months[0:i+1] #not includsive of i+1
+    valMonths = months[i+1] #only i+1
+    trainIdxToAppend = sampleData.index[sampleData["game_date"].dt.month.isin(trainMonths)].to_list()
+    trainIdx[i] = trainIdxToAppend
+    valIdxToAppend = sampleData.index[sampleData["game_date"].dt.month == valMonths].to_list()
+    valIdx[i] = valIdxToAppend
+  return trainIdx, valIdx
+
+def modelPredict(trainData,valData,nEstimators,minSamplesLeaf,maxFeatures):
+  # Columns to Drop: Game ID, Game Date, Home and Away Team
+  # Feature to Predict: Home Win Game
+  # Model: Random Forest Classifier - Ensemble Method seems useful here with minimal dataset for bagging techniques and to help with feature engineering(identify important features)
+  # NOTE: With more time, I would iterate through many types of models, from simple classifiers, logistic regression, regularized logistics, gradient boosting classifiers, etc.
+  # NOTE: No need to standardize/scale the x values for train/test since we are using a tree based random forest method
+  # Metric 1: Log Loss Cross Entropy - measures quality of probability to minimze loss function, punishing confidently wrong predictions that would be of high risk for a sports book
+  # Better than F1 score or similar because F1 scores doesn't measure probability, but classification - the model specifically asked for probabilities that could presumably be fed to pricing models
+  # 0.693 is "random" baseline
+  # Metric 2: AUC-ROC - signals if the model has learned any real relationships and how much better it is at predicting home winners than picking at random (flip coin)
+  # 0.5 is "random" baseline
+  xTrain = trainData.drop(["game_id","game_date","home_team","away_team","home_win_game"],axis=1)
+  yTrain = trainData["home_win_game"]
+  xVal = valData.drop(["game_id","game_date","home_team","away_team","home_win_game"],axis=1)
+  yVal = valData["home_win_game"]
+
+  model = RandomForestClassifier(n_estimators=nEstimators,min_samples_leaf=minSamplesLeaf,max_features=maxFeatures,random_state=42)
+  model.fit(xTrain,yTrain)
+  probs = model.predict_proba(xVal)[:,1]
+
+  return {
+      "logLoss": log_loss(yVal,probs),
+      "AUC": roc_auc_score(yVal,probs),
+      "nTrainSamples": len(trainData),
+      "nValSamples": len(valData),
+  }
+
+def evaluateForwardFolds(sampleData,trainIdx,valIdx,n_estimators,min_samples_leaf,max_features):
+  # Go Through Each Fold to Get Metrics of How Well They Performed For Cross Validation and Ensuring Variance/Over-Fitting Is Not Too High
+  # As Each Fold Is Evaluated, Metrics Should Improve Since Model Has More Information To Train On/Establish Trends & Relationships
+  resultMetrics = []
+  for i in range(5):
+    foldTrain = sampleData.loc[trainIdx[i]]
+    foldVal = sampleData.loc[valIdx[i]]
+    modelMetrics = modelPredict(foldTrain,foldVal,n_estimators,min_samples_leaf,max_features)
+    resultMetrics.append(modelMetrics)
+  return pd.DataFrame(resultMetrics)
+
+def finalModel(trainData,testData,nEstimators,minSamplesLeaf,maxFeatures):
+  xTrain = trainData.drop(["game_id","game_date","home_team","away_team","home_win_game"],axis=1)
+  yTrain = trainData["home_win_game"]
+  xTest = testData.drop(["game_id","game_date","home_team","away_team","home_win_game"],axis=1)
+  yTest = testData["home_win_game"]
+
+  model = RandomForestClassifier(n_estimators=nEstimators,min_samples_leaf=minSamplesLeaf,max_features=maxFeatures,random_state=42)
+  model.fit(xTrain,yTrain)
+  probs = model.predict_proba(xTest)[:,1]
+
+  evalMetrics = {
+      "logLoss": log_loss(yTest,probs),
+      "AUC": roc_auc_score(yTest,probs),
+      "nTrainSamples": len(trainData),
+      "nValSamples": len(testData),
+  }
+
+  return model, probs, evalMetrics
+
+# Load Data File
+rawNbaData = pd.read_csv(path)
+debugMode = False #shows intermediate inputs
+modelMode = False #shows intermediate inputs for ML model
+if debugMode:
+  print(rawNbaData.head())
+
+# Check For Missing Values
+missingData = rawNbaData.isna().any()
+if debugMode:
+  print(missingData) #verified no missing data in any cols
+
+# Check For Duplicate Values
+duplicateData = rawNbaData.duplicated(subset="game_id")
+if debugMode:
+  print(sum(duplicateData)) #verified no duplicate games in data
+
+# Check Data Types
+# Key dType Changes: make game_date a date_time, away and home strings
+rawNbaData["game_date"] = pd.to_datetime(rawNbaData["game_date"])
+rawNbaData["away"] = rawNbaData["away"].astype("string")
+rawNbaData["home"] = rawNbaData["home"].astype("string")
+dataTypes = rawNbaData.dtypes
+if debugMode:
+  print(dataTypes)
+
+featuredNbaData = manipulateData(rawNbaData)
+if debugMode:
+  display(featuredNbaData)
+
+thresholdToDrop = featuredNbaData.shape[0]*.05
+colsToDrop = featuredNbaData.columns[featuredNbaData.isna().sum() <= thresholdToDrop]
+featuredNbaData.dropna(subset=colsToDrop,inplace=True)
+#NOTE: Usually, I would have previous season data and would place this as my prior.
+#I would set up my algorithm to use Bayesian stats and based on new samples of early szn games, update the posterior from the likelihood and prior.
+#This would allow me to not need to drop early season games as their stats would not be NAN but rather last season stats.
+#As the season went on w/ more samples, the likelihood increases and the actual stats more dependent on the current season.
+#Could employ empirical Bayesian shrinakge where after x games, the prior is completely erased (n*likelihood + shrink_k*prior)/(n + shrink_k)
+
+testNbaData, trainNbaData = timeSplitting(featuredNbaData) #Make the train test split
+forwardFoldTrainIdx, forwardFoldValIdx = forwardFolds(trainNbaData) #Turn the train split into time based folds
+
+cvModelResults1 = evaluateForwardFolds(trainNbaData,forwardFoldTrainIdx,forwardFoldValIdx,100,5,7) #Test w/ baseline random forest inputs
+cvModelResults2 = evaluateForwardFolds(trainNbaData,forwardFoldTrainIdx,forwardFoldValIdx,500,5,7) #Test w/ baseline random forest inputs
+cvModelResults3 = evaluateForwardFolds(trainNbaData,forwardFoldTrainIdx,forwardFoldValIdx,100,3,7) #Test w/ baseline random forest inputs
+cvModelResults4 = evaluateForwardFolds(trainNbaData,forwardFoldTrainIdx,forwardFoldValIdx,100,5,12) #Test w/ baseline random forest inputs
+cvModelResults5 = evaluateForwardFolds(trainNbaData,forwardFoldTrainIdx,forwardFoldValIdx,100,5,3) #Test w/ baseline random forest inputs
+#NOTE: This is my manual way of hyperparameter tuning the random forest inputs for this task
+#Ideally, I would use a grid search hyperparameter tuning algorithm/method to test more combinations, but this is a sensitivity check
+
+if modelMode:
+  display(cvModelResults1)
+  display(cvModelResults2)
+  display(cvModelResults3)
+  display(cvModelResults4)
+  display(cvModelResults5)
+#Manually Identify: More n_estimators, slightly decreased logLoss, stop at 300 for diminishing returns
+#Decreasing min_samples_leaf increased logLoss and overfit
+#Increasing max_features overfits sim without the expense of run time, decreasing max_features helps to prevent variance/overfitting and decreased logLoss
+
+cvModelResultsRealistic = evaluateForwardFolds(trainNbaData,forwardFoldTrainIdx,forwardFoldValIdx,300,5,3) #Test w/ baseline random forest inputs
+if modelMode:
+  display(cvModelResultsRealistic)
+#Best hyperparameters from this search: 300, 5, 3
+
+finalNBAModel, aprilProbs, modelMetrics = finalModel(trainNbaData,testNbaData,300,5,3)
