@@ -44,7 +44,7 @@ to an April win-probability model.
 #path = "/content/drive/MyDrive/Colab Notebooks/bet365 Interview/nba-win-probability-data.csv"
 
 # Allow Python to Access .csv locally
-path = r'C:\Users\gorma\Documents\NBAWinProbs\nba-win-probability-data.csv'
+path = '/workspaces/NBAWinProbability-25-26-/nba-win-probability-data.csv'
 
 # Import Relevant Libraries
 import pandas as pd
@@ -55,6 +55,7 @@ import scipy.stats
 import sklearn
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import log_loss, roc_auc_score
+from IPython.display import display
 
 def manipulateData(rawNbaData):
   # Manipulate Raw Data
